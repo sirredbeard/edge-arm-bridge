@@ -17,17 +17,19 @@ public static class Probe
 {
     public static async Task<ProbeResult> RunAsync(string probeScript, string profilePath, CancellationToken ct)
     {
-        var start = new ProcessStartInfo("python3", $"\"{probeScript}\" \"{profilePath}\"")
+        var start = new ProcessStartInfo("python3")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            UseShellExecute = false,
+            InheritedHandles = [],
         };
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("could not start probe");
-        var stdout = await process.StandardOutput.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"probe failed on {profilePath}: {await process.StandardError.ReadToEndAsync(ct)}");
+        start.ArgumentList.Add(probeScript);
+        start.ArgumentList.Add(profilePath);
+        using var process = Process.Start(start)!;
+        var (stdout, stderr) = await process.ReadAllTextAsync(ct);
+        var status = await process.WaitForExitStatusAsync(ct);
+        if (status.ExitCode != 0)
+            throw new InvalidOperationException($"probe failed on {profilePath}: {stderr}");
 
         using var doc = JsonDocument.Parse(stdout);
         var root = doc.RootElement;
