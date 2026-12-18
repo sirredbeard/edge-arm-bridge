@@ -124,7 +124,7 @@ app.OnActivate += (_, _) =>
     mirrorNow.OnClicked += (_, _) => { SaveAll(); mirrorNow.SetSensitive(false); RunFirstSync(); };
     openChromium.OnClicked += (_, _) =>
     {
-        StartDetached(settings.ChromiumBinaryPath, $"--user-data-dir={settings.ChromiumProfilePath} --no-first-run");
+        StartDetached(settings.ChromiumBinaryPath, "--user-data-dir=" + settings.ChromiumProfilePath, "--no-first-run");
         step3State.SetText("Chromium is opening with the mirrored profile. Edge stays the source of truth: changes made in Chromium do not flow back.");
     };
 
@@ -250,10 +250,13 @@ bool EdgeRunning()
 {
     try
     {
-        var p = Process.Start(new ProcessStartInfo("pgrep", "-f user-data-dir=" + wrapperEdgeProfile)
-        { RedirectStandardOutput = true });
-        string output = p!.StandardOutput.ReadToEnd();
-        p.WaitForExit();
+        var start = new ProcessStartInfo("pgrep") { RedirectStandardOutput = true, InheritedHandles = [] };
+        start.ArgumentList.Add("-f");
+        start.ArgumentList.Add("user-data-dir=" + wrapperEdgeProfile);
+        using var p = Process.Start(start)!;
+        using var standardOutput = p.StandardOutput;
+        string output = standardOutput.ReadToEnd();
+        p.WaitForExitStatus();
         return output.Trim().Length > 0;
     }
     catch { return false; }
@@ -305,10 +308,14 @@ bool TimerEnabled()
 {
     try
     {
-        var p = Process.Start(new ProcessStartInfo("systemctl", "--user is-enabled edge-arm-bridge-wake.timer")
-        { RedirectStandardOutput = true });
-        string output = p!.StandardOutput.ReadToEnd().Trim();
-        p.WaitForExit();
+        var start = new ProcessStartInfo("systemctl") { RedirectStandardOutput = true, InheritedHandles = [] };
+        start.ArgumentList.Add("--user");
+        start.ArgumentList.Add("is-enabled");
+        start.ArgumentList.Add("edge-arm-bridge-wake.timer");
+        using var p = Process.Start(start)!;
+        using var standardOutput = p.StandardOutput;
+        string output = standardOutput.ReadToEnd().Trim();
+        p.WaitForExitStatus();
         return output == "enabled";
     }
     catch { return false; }
@@ -318,26 +325,45 @@ void RunUserSystemctl(string verb)
 {
     try
     {
-        var psi = new ProcessStartInfo("systemctl", $"--user {verb} --now edge-arm-bridge-wake.timer")
-        { RedirectStandardOutput = true, RedirectStandardError = true };
-        Process.Start(psi)?.WaitForExit();
+        using var nullHandle = File.OpenNullHandle();
+        var psi = new ProcessStartInfo("systemctl")
+        {
+            StandardOutputHandle = nullHandle,
+            StandardErrorHandle = nullHandle,
+            InheritedHandles = [],
+        };
+        psi.ArgumentList.Add("--user");
+        psi.ArgumentList.Add(verb);
+        psi.ArgumentList.Add("--now");
+        psi.ArgumentList.Add("edge-arm-bridge-wake.timer");
+        Process.Run(psi);
     }
     catch { /* the note line carries the state the user asked for */ }
 }
 
-void StartDetached(string path, string arguments = "")
+void StartDetached(string path, params string[] arguments)
 {
-    try { Process.Start(new ProcessStartInfo(path) { Arguments = arguments, UseShellExecute = false }); }
+    try
+    {
+        var start = new ProcessStartInfo(path) { StartDetached = true, InheritedHandles = [] };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        Process.StartAndForget(start);
+    }
     catch { /* missing pieces show up as a failed step later */ }
 }
 
 void RunWithPoll(string path, Label note, Label status, Action<int>? onDone)
 {
-    Process proc;
+    var psi = new ProcessStartInfo(path)
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        InheritedHandles = [],
+    };
+    Task<ProcessTextOutput> completion;
     try
     {
-        proc = Process.Start(new ProcessStartInfo(path)
-        { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false })!;
+        completion = Process.RunAndCaptureTextAsync(psi);
     }
     catch (Exception ex)
     {
@@ -346,16 +372,25 @@ void RunWithPoll(string path, Label note, Label status, Action<int>? onDone)
         return;
     }
     note.SetText("Running " + Path.GetFileName(path) + " ...");
-    GLib.Functions.TimeoutAdd(GLib.Constants.PRIORITY_DEFAULT, 500, () =>
+    _ = CompleteRunAsync();
+
+    async Task CompleteRunAsync()
     {
-        if (!proc.HasExited) return true;
-        string output = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd();
-        string last = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
-        note.SetText($"Exit {proc.ExitCode}. {last}");
-        status.SetText(StatusText());
-        onDone?.Invoke(proc.ExitCode);
-        return false;
-    });
+        try
+        {
+            var result = await completion;
+            string output = result.StandardOutput + result.StandardError;
+            string last = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+            note.SetText($"Exit {result.ExitStatus.ExitCode}. {last}");
+            status.SetText(StatusText());
+            onDone?.Invoke(result.ExitStatus.ExitCode);
+        }
+        catch (Exception ex)
+        {
+            note.SetText("Could not run " + path + ": " + ex.Message);
+            onDone?.Invoke(-1);
+        }
+    }
 }
 
 sealed class BridgeSettings

@@ -54,20 +54,20 @@ public sealed class KeyMigration
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = stdin is not null,
-                UseShellExecute = false,
+                InheritedHandles = [],
             };
             foreach (var arg in args) start.ArgumentList.Add(arg);
-            using var process = Process.Start(start);
-            if (process is null) return (false, "", "secret-tool did not start");
+            using var process = Process.Start(start)!;
+            var outputTask = process.ReadAllTextAsync(ct);
             if (stdin is not null)
             {
-                await process.StandardInput.WriteAsync(secretMemory(stdin), ct);
-                process.StandardInput.Close();
+                using var standardInput = process.StandardInput;
+                await standardInput.WriteAsync(secretMemory(stdin), ct);
+                standardInput.Close();
             }
-            var stdout = await process.StandardOutput.ReadToEndAsync(ct);
-            var stderr = await process.StandardError.ReadToEndAsync(ct);
-            await process.WaitForExitAsync(ct);
-            return (process.ExitCode == 0, stdout, stderr.Trim());
+            var (stdout, stderr) = await outputTask;
+            var status = await process.WaitForExitStatusAsync(ct);
+            return (status.ExitCode == 0, stdout, stderr.Trim());
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
         {

@@ -183,11 +183,16 @@ static async Task<string?> ReadChromiumMajorAsync(string binary, CancellationTok
         return null;
     try
     {
-        var start = new ProcessStartInfo(binary, "--version") { RedirectStandardOutput = true, UseShellExecute = false };
-        using var process = Process.Start(start);
-        if (process is null) return null;
-        var output = await process.StandardOutput.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
+        var start = new ProcessStartInfo(binary)
+        {
+            RedirectStandardOutput = true,
+            InheritedHandles = [],
+        };
+        start.ArgumentList.Add("--version");
+        using var process = Process.Start(start)!;
+        using var standardOutput = process.StandardOutput;
+        var output = await standardOutput.ReadToEndAsync(ct);
+        await process.WaitForExitStatusAsync(ct);
         var version = output.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim();
         return version?.Split('.').FirstOrDefault();
     }
